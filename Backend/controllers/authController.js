@@ -1,8 +1,8 @@
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
-const JWT_SECRET = process.env.JWT_SECRET || process.env.jwt_secret;
 
 const signAuthToken = (payload) => {
+  const JWT_SECRET = process.env.JWT_SECRET || process.env.jwt_secret;
   if (!JWT_SECRET) {
     throw new Error('JWT secret is not configured');
   }

@@ -25,3 +25,8 @@ yarn-error.log*
 # System files
 .DS_Store
 Thumbs.db
+
+# Runtime temp & Python cache
+Backend/temp_ai_uploads/
+__pycache__/
+*.pyc

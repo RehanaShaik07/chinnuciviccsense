@@ -20,6 +20,31 @@ const progressImageSchema = new mongoose.Schema({
   }
 });
 
+const commentEntrySchema = new mongoose.Schema({
+  authorId: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null
+  },
+  authorName: {
+    type: String,
+    default: 'Citizen'
+  },
+  authorRole: {
+    type: String,
+    enum: ['citizen', 'admin'],
+    default: 'citizen'
+  },
+  text: {
+    type: String,
+    required: true,
+    maxlength: 1000
+  },
+  createdAt: {
+    type: Date,
+    default: Date.now
+  }
+});
+
 const issueReportSchema = new mongoose.Schema({
   reportedBy: {
     type: mongoose.Schema.Types.ObjectId,
@@ -115,6 +140,43 @@ const issueReportSchema = new mongoose.Schema({
   }],
   // Progress images array - tracks visual progress of the issue
   progressImages: [progressImageSchema],
+  // Two-way real-time comment thread (Citizen <-> Admin)
+  commentThread: [commentEntrySchema],
+  // Citizen resolution feedback & rating (1-5 stars)
+  citizenRating: {
+    score: { type: Number, min: 1, max: 5, default: null },
+    feedback: { type: String, default: '', maxlength: 500 },
+    ratedAt: { type: Date, default: null }
+  },
+  // Auto-routed municipal department
+  department: {
+    type: String,
+    default: 'General Civic Maintenance'
+  },
+  departmentCode: {
+    type: String,
+    default: 'GEN'
+  },
+  // Reopen / appeal audit trail
+  reopenCount: {
+    type: Number,
+    default: 0
+  },
+  reopenReason: {
+    type: String,
+    default: ''
+  },
+  // Computed AI severity & SLA deadline
+  severityScore: {
+    type: Number,
+    min: 0,
+    max: 100,
+    default: null
+  },
+  slaDueAt: {
+    type: Date,
+    default: null
+  },
   // Whether this was detected via live camera
   isLiveDetection: {
     type: Boolean,

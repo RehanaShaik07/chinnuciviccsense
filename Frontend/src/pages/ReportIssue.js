@@ -136,6 +136,12 @@ function ReportIssue() {
   const [evidenceHash, setEvidenceHash] = useState('');
   const [imagePHash, setImagePHash] = useState(null);
   const [feedbackSent, setFeedbackSent] = useState(false);
+  const [backendAiValidation, setBackendAiValidation] = useState(null);
+  const [nlpAnalysis, setNlpAnalysis] = useState(null);
+  const [nlpLoading, setNlpLoading] = useState(false);
+  const [severityInfo, setSeverityInfo] = useState(null);
+  const [nearbyDuplicates, setNearbyDuplicates] = useState([]);
+  const [upvotedDupIds, setUpvotedDupIds] = useState({});
 
   const currentUser = (() => {
     try {
@@ -315,6 +321,86 @@ function ReportIssue() {
     );
   };
 
+  const estimateSeverity = useCallback(async (issueTypeVal, descVal) => {
+    if (!issueTypeVal) return;
+    try {
+      const res = await axios.post(
+        `${API_URL}/ai/severity`,
+        { issueType: issueTypeVal, description: descVal || '' },
+        { timeout: 3500 }
+      );
+      if (res.data?.success) setSeverityInfo(res.data);
+    } catch {
+      // Non-blocking
+    }
+  }, []);
+
+  useEffect(() => {
+    const lat = Number(formData.latitude);
+    const lon = Number(formData.longitude);
+    const token = localStorage.getItem('token');
+    if (!token || !formData.issueType || !Number.isFinite(lat) || !Number.isFinite(lon) || lat === 0 || lon === 0) {
+      return;
+    }
+    let cancelled = false;
+    axios.post(
+      `${API_URL}/issues/check-duplicate`,
+      { latitude: lat, longitude: lon, issueType: formData.issueType, radiusMeters: 250 },
+      { headers: { Authorization: `Bearer ${token}` }, timeout: 4000 }
+    ).then((res) => {
+      if (!cancelled && res.data?.success) {
+        setNearbyDuplicates(res.data.duplicates || []);
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [formData.latitude, formData.longitude, formData.issueType]);
+
+  useEffect(() => {
+    if (formData.issueType) {
+      estimateSeverity(formData.issueType, formData.description);
+    }
+  }, [formData.issueType, estimateSeverity]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleUpvoteDuplicate = async (issueId) => {
+    const token = localStorage.getItem('token');
+    if (!token || !issueId) return;
+    try {
+      await axios.post(`${API_URL}/issues/${issueId}/upvote`, {}, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      setUpvotedDupIds((prev) => ({ ...prev, [issueId]: !prev[issueId] }));
+    } catch {
+      // Ignore error
+    }
+  };
+
+  const analyzeTextWithNLP = useCallback(async (textToAnalyze) => {
+    const clean = String(textToAnalyze || '').trim();
+    if (clean.length < 4) return;
+    setNlpLoading(true);
+    try {
+      const res = await axios.post(`${API_URL}/ai/analyze-text`, { text: clean }, { timeout: 4000 });
+      if (res.data?.success) {
+        setNlpAnalysis(res.data);
+        const resolvedType = res.data.issueType !== 'other' ? res.data.issueType : formData.issueType;
+        setFormData((prev) => ({
+          ...prev,
+          issueType: prev.issueType || (res.data.issueType !== 'other' ? res.data.issueType : prev.issueType),
+          title: prev.title || res.data.suggestedTitle || prev.title,
+        }));
+        if (resolvedType) estimateSeverity(resolvedType, clean);
+        if (res.data.priority === 'critical') {
+          setIsEmergency(true);
+          setEmergencyPriority('critical');
+        }
+      }
+    } catch {
+      // Non-blocking fallback
+    } finally {
+      setNlpLoading(false);
+    }
+  }, [estimateSeverity, formData.issueType]);
+
   const stopVoiceInput = () => {
     const finalTranscript = VoiceReporter.stop();
     setVoiceActive(false);
@@ -324,6 +410,7 @@ function ReportIssue() {
         ...prev,
         description: `${prev.description} ${finalTranscript}`.trim(),
       }));
+      analyzeTextWithNLP(finalTranscript);
     }
   };
 
@@ -763,6 +850,20 @@ function ReportIssue() {
             ? `✅ AI classified as "${catMeta.label}" (${contentResult.civicScore}% confidence) — Title & Description ready!`
             : `✅ Detected "${catMeta.label}" (${contentResult.civicScore}% confidence) — Title & Description filled!`
         );
+
+        // Cross-verify image against Backend Flask AI Server (POST /api/ai/validate)
+        if (fileToUse) {
+          const fd = new FormData();
+          fd.append('image', fileToUse);
+          if (detectedType) fd.append('issueType', detectedType);
+          axios.post(`${API_URL}/ai/validate`, fd, { timeout: 5000 })
+            .then((resp) => {
+              if (resp.data) setBackendAiValidation(resp.data);
+            })
+            .catch(() => {
+              setBackendAiValidation(null);
+            });
+        }
 
         setAiDetecting(false);
         return true;
@@ -1976,6 +2077,96 @@ function ReportIssue() {
             {voiceTranscript && (
               <div style={{ padding: '10px 12px', background: '#f0fdf4', border: '1px solid #10b981', borderRadius: '6px', color: '#047857', fontSize: '14px' }}>
                 ✓ {t('voiceReport.recognized')}: {voiceTranscript}
+              </div>
+            )}
+            <div style={{ marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => analyzeTextWithNLP(formData.description || voiceTranscript)}
+                disabled={nlpLoading || (!formData.description && !voiceTranscript)}
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: '6px',
+                  border: '1px solid #6366f1',
+                  background: '#eef2ff',
+                  color: '#4338ca',
+                  fontWeight: 700,
+                  fontSize: '12px',
+                  cursor: 'pointer'
+                }}
+              >
+                {nlpLoading ? 'Analyzing…' : '🧠 NLP Analyze Text / Voice'}
+              </button>
+              {backendAiValidation && (
+                <span style={{
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  padding: '4px 10px',
+                  borderRadius: '14px',
+                  background: backendAiValidation.matched ? '#dcfce7' : '#fee2e2',
+                  color: backendAiValidation.matched ? '#166534' : '#991b1b',
+                  border: `1px solid ${backendAiValidation.matched ? '#86efac' : '#fca5a5'}`
+                }}>
+                  {backendAiValidation.matched ? '✅' : '⚠️'} Server AI: {backendAiValidation.predictedLabel || backendAiValidation.predictedClass} ({backendAiValidation.confidence}%)
+                  {backendAiValidation.proxiedViaFlask ? ' · Flask' : ' · Node'}
+                </span>
+              )}
+            </div>
+            {nlpAnalysis && (
+              <div style={{ marginTop: '8px', padding: '10px 12px', borderRadius: '8px', background: '#f5f3ff', border: '1px solid #c4b5fd', fontSize: '12px', color: '#4c1d95' }}>
+                <strong>🧠 NLP Detection:</strong> {nlpAnalysis.label} ({nlpAnalysis.confidence}% conf.) · Priority: <strong>{String(nlpAnalysis.priority || '').toUpperCase()}</strong> · Sentiment: {nlpAnalysis.sentiment}
+                {nlpAnalysis.keywords?.length > 0 && (
+                  <span> · Keywords: {nlpAnalysis.keywords.join(', ')}</span>
+                )}
+              </div>
+            )}
+            {severityInfo && (
+              <div style={{
+                marginTop: '8px',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                fontSize: '12px',
+                background: severityInfo.priority === 'critical' ? '#fef2f2' : severityInfo.priority === 'high' ? '#fff7ed' : '#f0fdf4',
+                border: `1px solid ${severityInfo.priority === 'critical' ? '#fca5a5' : severityInfo.priority === 'high' ? '#fdba74' : '#86efac'}`,
+                color: severityInfo.priority === 'critical' ? '#991b1b' : severityInfo.priority === 'high' ? '#9a3412' : '#166534'
+              }}>
+                <strong>⚡ AI Severity Score: {severityInfo.severityScore}/100</strong> ({String(severityInfo.priority || '').toUpperCase()}) · Recommended SLA: <strong>{severityInfo.recommendedSlaHours}h</strong>
+                {severityInfo.reasons?.length > 0 && (
+                  <div style={{ marginTop: '3px', opacity: 0.9 }}>{severityInfo.reasons.join(' · ')}</div>
+                )}
+              </div>
+            )}
+            {nearbyDuplicates.length > 0 && (
+              <div style={{ marginTop: '10px', padding: '12px', borderRadius: '8px', background: '#fffbeb', border: '1px solid #fcd34d', fontSize: '12px', color: '#92400e' }}>
+                <div style={{ fontWeight: 800, marginBottom: '6px' }}>
+                  📍 Nearby Similar Issues Found (within 250m) — Upvote instead of duplicating?
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {nearbyDuplicates.map((dup) => (
+                    <div key={dup._id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', background: '#fff', padding: '6px 10px', borderRadius: '6px', border: '1px solid #fde68a' }}>
+                      <span>
+                        <strong>{dup.tokenId || dup.issueType}</strong> · {dup.title} ({dup.distanceMeters}m away · {dup.status})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleUpvoteDuplicate(dup._id)}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: '6px',
+                          border: 'none',
+                          background: upvotedDupIds[dup._id] ? '#16a34a' : '#2563eb',
+                          color: '#fff',
+                          fontWeight: 700,
+                          fontSize: '11px',
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        {upvotedDupIds[dup._id] ? '✓ Upvoted' : `👍 Upvote (${dup.votes || 0})`}
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next';
 import LanguageSelector from '../components/LanguageSelector';
 import Analytics from './Analytics';
 import CivicSense2Hub from './CivicSense2Hub';
+import IssueCommentsPanel from '../components/IssueCommentsPanel';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend, ArcElement, LineElement, PointElement);
 
@@ -51,6 +52,10 @@ function AdminDashboard() {
   const [validatingImage, setValidatingImage] = useState(false);
   const [aiError, setAiError] = useState('');
   const [adminView, setAdminView] = useState('issues'); // 'issues' | 'cs2'
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [deptSummary, setDeptSummary] = useState([]);
+  const [ticketSummary, setTicketSummary] = useState(null);
   const navigate = useNavigate();
 
   const adminToken = localStorage.getItem('adminToken');
@@ -105,6 +110,17 @@ function AdminDashboard() {
     }
   }, [adminToken]);
 
+  const fetchDepartmentSummary = useCallback(async () => {
+    try {
+      const response = await axios.get(`${API_URL}/issues/departments/summary`, {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      if (response.data?.success) setDeptSummary(response.data.data || []);
+    } catch {
+      // Optional enhancement
+    }
+  }, [adminToken]);
+
   useEffect(() => {
     if (!adminToken) {
       navigate('/admin-login');
@@ -112,6 +128,7 @@ function AdminDashboard() {
     }
     fetchIssues();
     fetchStatistics();
+    fetchDepartmentSummary();
 
     // Request notification permission and subscribe to push safely
     if ('serviceWorker' in navigator && 'PushManager' in window) {
@@ -177,7 +194,7 @@ function AdminDashboard() {
     });
 
     return () => socket.disconnect();
-  }, [adminToken, navigate, fetchIssues, fetchStatistics]);
+  }, [adminToken, navigate, fetchIssues, fetchStatistics, fetchDepartmentSummary]);
 
   const handleUpdateIssue = async (issueId, updateData) => {
     try {
@@ -309,9 +326,103 @@ function AdminDashboard() {
     navigate('/admin-login');
   };
 
-  const filteredIssues = filterStatus === 'all' 
-    ? issues 
-    : issues.filter(issue => issue.status === filterStatus);
+  const isIssueOverdue = (issue) => {
+    if (!issue || !['reported', 'in_progress'].includes(issue.status)) return false;
+    const slaMap = { open_drain: 24, water_leak: 24, streetlight: 36, pothole: 48, garbage: 48, damaged_road: 72, road_crack: 72, other: 72 };
+    const limitHours = issue.priority === 'critical' ? 12 : (slaMap[issue.issueType] || 48);
+    const dueMs = issue.slaDueAt ? new Date(issue.slaDueAt).getTime() : new Date(issue.createdAt).getTime() + limitHours * 3600000;
+    return Date.now() > dueMs;
+  };
+
+  const overdueIssues = issues.filter(isIssueOverdue);
+
+  const handleExportCsv = async () => {
+    try {
+      const resp = await axios.get(`${API_URL}/issues/export/csv?status=${encodeURIComponent(filterStatus)}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        responseType: 'blob'
+      });
+      const url = window.URL.createObjectURL(new Blob([resp.data], { type: 'text/csv;charset=utf-8;' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', 'civicsense-issues.csv');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      setSuccess('Exported issues to civicsense-issues.csv');
+      setTimeout(() => setSuccess(''), 3000);
+    } catch {
+      const esc = (v) => {
+        const s = String(v == null ? '' : v).replace(/\r?\n/g, ' ');
+        return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const header = ['Token ID', 'Type', 'Title', 'Status', 'Priority', 'Area', 'City', 'Votes', 'Created At'].join(',');
+      const rows = filteredIssues.map((i) => [
+        i.tokenId || i._id, i.issueType, i.title, i.status, i.priority,
+        i.location?.area || '', i.location?.city || '', i.votes || 0,
+        i.createdAt ? new Date(i.createdAt).toISOString() : ''
+      ].map(esc).join(','));
+      const blob = new Blob([[header, ...rows].join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', 'civicsense-issues.csv');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      setSuccess('Exported filtered issues to CSV (local)');
+      setTimeout(() => setSuccess(''), 3000);
+    }
+  };
+
+  const toggleSelectIssue = (id) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleBulkAction = async ({ status, priority }) => {
+    if (selectedIds.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await axios.post(
+        `${API_URL}/issues/bulk-update`,
+        { issueIds: selectedIds, ...(status ? { status } : {}), ...(priority ? { priority } : {}) },
+        { headers: { Authorization: `Bearer ${adminToken}` } }
+      );
+      setSuccess(`Updated ${selectedIds.length} selected issues.`);
+      setSelectedIds([]);
+      fetchIssues();
+      fetchStatistics();
+      fetchDepartmentSummary();
+      setTimeout(() => setSuccess(''), 3000);
+    } catch (err) {
+      setError(err?.response?.data?.message || 'Bulk update failed');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleGenerateOfficialSummary = async (issue) => {
+    if (!issue) return;
+    try {
+      const res = await axios.post(`${API_URL}/ai/summarize`, {
+        issueType: issue.issueType,
+        description: issue.description,
+        area: issue.location?.area,
+        city: issue.location?.city
+      });
+      if (res.data?.success) setTicketSummary(res.data);
+    } catch {
+      setTicketSummary(null);
+    }
+  };
+
+  const filteredIssues = filterStatus === 'all'
+    ? issues
+    : filterStatus === 'overdue'
+      ? overdueIssues
+      : issues.filter(issue => issue.status === filterStatus);
 
   return (
     <div className="admin-dashboard">
@@ -432,7 +543,7 @@ function AdminDashboard() {
 
         <h2>Issue Management</h2>
         
-        <div className="filter-section">
+        <div className="filter-section" style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
           <label>Filter by Status:</label>
           <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
             <option value="all">All Issues</option>
@@ -440,8 +551,74 @@ function AdminDashboard() {
             <option value="in_progress">In Progress</option>
             <option value="resolved">Resolved</option>
             <option value="rejected">Rejected</option>
+            <option value="overdue">⏰ SLA Overdue ({overdueIssues.length})</option>
           </select>
+          {overdueIssues.length > 0 && (
+            <span style={{
+              padding: '5px 10px',
+              borderRadius: '14px',
+              fontSize: '12px',
+              fontWeight: 700,
+              background: '#fee2e2',
+              color: '#b91c1c',
+              border: '1px solid #fca5a5'
+            }}>
+              ⏰ {overdueIssues.length} SLA Overdue
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            style={{
+              marginLeft: 'auto',
+              padding: '7px 14px',
+              borderRadius: '6px',
+              border: 'none',
+              background: '#0f766e',
+              color: '#fff',
+              fontWeight: 700,
+              cursor: 'pointer',
+              fontSize: '13px'
+            }}
+          >
+            ⬇ Export CSV
+          </button>
         </div>
+
+        {/* Municipal Department Workload Summary */}
+        {deptSummary.length > 0 && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px', marginBottom: '14px' }}>
+            {deptSummary.map((d) => (
+              <div key={d.departmentCode} style={{ padding: '12px', borderRadius: '10px', background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                  <strong style={{ fontSize: '12px', color: '#0f172a' }}>{d.department}</strong>
+                  <span style={{ fontSize: '10px', fontWeight: 800, padding: '2px 6px', borderRadius: '8px', background: '#dbeafe', color: '#1d4ed8' }}>{d.departmentCode}</span>
+                </div>
+                <div style={{ fontSize: '12px', color: '#475569' }}>
+                  Open: <strong style={{ color: '#dc2626' }}>{d.open}</strong> · Resolved: <strong style={{ color: '#16a34a' }}>{d.resolved}</strong> ({d.resolutionRate}%)
+                </div>
+                <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
+                  Lead: {d.teamLead}{d.avgRating ? ` · ⭐ ${d.avgRating}/5` : ''}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Bulk Action Bar */}
+        {selectedIds.length > 0 && (
+          <div style={{
+            display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap',
+            padding: '10px 14px', borderRadius: '8px', background: '#eff6ff',
+            border: '1px solid #93c5fd', marginBottom: '14px'
+          }}>
+            <strong style={{ fontSize: '13px', color: '#1e3a8a' }}>☑ {selectedIds.length} selected:</strong>
+            <button type="button" disabled={bulkBusy} onClick={() => handleBulkAction({ status: 'in_progress' })} style={{ padding: '5px 10px', borderRadius: '6px', border: 'none', background: '#2563eb', color: '#fff', fontWeight: 700, fontSize: '12px', cursor: 'pointer' }}>Mark In Progress</button>
+            <button type="button" disabled={bulkBusy} onClick={() => handleBulkAction({ status: 'resolved' })} style={{ padding: '5px 10px', borderRadius: '6px', border: 'none', background: '#16a34a', color: '#fff', fontWeight: 700, fontSize: '12px', cursor: 'pointer' }}>Mark Resolved</button>
+            <button type="button" disabled={bulkBusy} onClick={() => handleBulkAction({ priority: 'critical' })} style={{ padding: '5px 10px', borderRadius: '6px', border: 'none', background: '#dc2626', color: '#fff', fontWeight: 700, fontSize: '12px', cursor: 'pointer' }}>Escalate Critical</button>
+            <button type="button" onClick={() => setSelectedIds([])} style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', color: '#475569', fontSize: '12px', cursor: 'pointer' }}>Clear</button>
+          </div>
+        )}
 
         {loading ? (
           <p>Loading issues...</p>
@@ -452,7 +629,16 @@ function AdminDashboard() {
             {filteredIssues.map((issue) => (
               <div key={issue._id} className="issue-card">
                 <div className="issue-header">
-                  <h3>{issue.issueType}</h3>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.includes(issue._id)}
+                      onChange={() => toggleSelectIssue(issue._id)}
+                      style={{ width: '16px', height: '16px', cursor: 'pointer' }}
+                      aria-label={`Select issue ${issue.tokenId || issue._id}`}
+                    />
+                    <h3 style={{ margin: 0 }}>{issue.issueType}</h3>
+                  </div>
                   <div style={{ display: 'flex', gap: 10 }}>
                     <span className={`status-badge ${issue.status}`}>{issue.status}</span>
                     <span style={{ 
@@ -656,6 +842,41 @@ function AdminDashboard() {
                   </button>
                 </div>
               </div>
+
+              <div style={{ marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => handleGenerateOfficialSummary(selectedIssue)}
+                  style={{
+                    padding: '7px 12px',
+                    borderRadius: '6px',
+                    border: '1px solid #6366f1',
+                    background: '#eef2ff',
+                    color: '#4338ca',
+                    fontWeight: 700,
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                    alignSelf: 'flex-start'
+                  }}
+                >
+                  🧾 Generate Multilingual Official Ticket Summary (EN/HI/TE)
+                </button>
+                {ticketSummary && (
+                  <div style={{ padding: '10px 12px', borderRadius: '8px', background: '#f5f3ff', border: '1px solid #c4b5fd', fontSize: '12px', color: '#3b0764' }}>
+                    <div style={{ fontWeight: 700, marginBottom: '4px' }}>{ticketSummary.officialSummary}</div>
+                    <div>
+                      EN: {ticketSummary.departmentTags?.en} · HI: {ticketSummary.departmentTags?.hi} · TE: {ticketSummary.departmentTags?.te}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <IssueCommentsPanel
+                issueId={selectedIssue._id}
+                token={adminToken}
+                role="admin"
+                initialComments={selectedIssue.commentThread || []}
+              />
             </div>
           </div>
         </div>

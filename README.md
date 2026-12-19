@@ -412,8 +412,8 @@ A total of fourteen test cases were executed with a 100% success rate.
 ## Clone Repository
 
 ```bash
-git clone https://github.com/sujjufoods4438/chinnucivicsense.git
-cd chinnucivicsense
+git clone https://github.com/RehanaShaik07/chinnuciviccsense.git
+cd chinnuciviccsense
 ```
 
 ## Install Frontend Dependencies

@@ -14,13 +14,57 @@ const io = new Server(server, {
   cors: { origin: "*", methods: ["GET", "POST", "PUT", "DELETE"] }
 });
 
-webpush.setVapidDetails(
-  process.env.VAPID_EMAIL || "mailto:admin@civicsense.in",
-  process.env.VAPID_PUBLIC_KEY,
-  process.env.VAPID_PRIVATE_KEY
-);
+// OWASP Top 10 security headers
+app.disable("x-powered-by");
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("X-XSS-Protection", "1; mode=block");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "geolocation=(self), camera=(self), microphone=(self)");
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
 
-if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY) {
+// Lightweight in-memory rate limiter for auth endpoints (anti brute-force)
+const authHits = new Map();
+const authRateLimiter = (req, res, next) => {
+  const ip = req.ip || req.socket?.remoteAddress || "unknown";
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const maxRequests = 120;
+  const record = authHits.get(ip) || { count: 0, resetAt: now + windowMs };
+  if (now > record.resetAt) {
+    record.count = 0;
+    record.resetAt = now + windowMs;
+  }
+  record.count += 1;
+  authHits.set(ip, record);
+  if (record.count > maxRequests) {
+    return res.status(429).json({
+      success: false,
+      message: "Too many authentication requests. Please try again later."
+    });
+  }
+  next();
+};
+
+// Safe Web Push initialization (prevents crash if VAPID keys are missing or placeholders)
+const vapidPublic = process.env.VAPID_PUBLIC_KEY;
+const vapidPrivate = process.env.VAPID_PRIVATE_KEY;
+if (vapidPublic && vapidPrivate && !vapidPublic.includes(" ") && vapidPublic.length > 20) {
+  try {
+    webpush.setVapidDetails(
+      process.env.VAPID_EMAIL || "mailto:admin@civicsense.in",
+      vapidPublic,
+      vapidPrivate
+    );
+  } catch (err) {
+    console.warn("VAPID configuration invalid - webpush disabled:", err.message);
+  }
+} else {
   console.warn("VAPID keys missing - webpush disabled");
 }
 
@@ -71,8 +115,9 @@ if (!process.env.MONGODB_URI) {
   });
 }
 
-app.use("/api/auth", require("./routes/authRoute"));
+app.use("/api/auth", authRateLimiter, require("./routes/authRoute"));
 app.use("/api/issues", require("./routes/issueRoute"));
+app.use("/api/ai", require("./routes/aiRoute"));
 app.use("/api/whatsapp", require("./routes/whatsappRoute"));
 
 app.get("/", (req, res) => {
@@ -95,9 +140,13 @@ app.post("/api/subscribe", (req, res) => {
 });
 
 const uploadsDir = path.join(__dirname, "uploads");
+const tempAiDir = path.join(__dirname, "temp_ai_uploads");
 
 if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir);
+  fs.mkdirSync(uploadsDir, { recursive: true });
+}
+if (!fs.existsSync(tempAiDir)) {
+  fs.mkdirSync(tempAiDir, { recursive: true });
 }
 
 app.use("/uploads", express.static(uploadsDir));
@@ -131,15 +180,25 @@ cleanupUploads(30);
 setInterval(() => cleanupUploads(30), 24 * 60 * 60 * 1000);
 
 app.use((err, req, res, next) => {
+  if (err && (err.name === "MulterError" || err.statusCode === 400)) {
+    return res.status(400).json({
+      success: false,
+      message: err.message || "Invalid request or file upload"
+    });
+  }
   console.error("Server error:", err.stack);
-  res.status(500).json({
+  res.status(err.statusCode || 500).json({
     success: false,
-    message: "Internal server error"
+    message: err.statusCode === 400 ? err.message : "Internal server error"
   });
 });
 
 const PORT = process.env.PORT || 5000;
 
-server.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
-});
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`Server running on port ${PORT}`);
+  });
+}
+
+module.exports = { app, server };

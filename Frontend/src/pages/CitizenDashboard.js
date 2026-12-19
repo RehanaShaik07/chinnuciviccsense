@@ -29,6 +29,7 @@ import {
 } from '../utils/civic20Store';
 import CivicSense2Hub from './CivicSense2Hub';
 import WhatsAppConnectCard from '../components/WhatsAppConnectCard';
+import IssueCommentsPanel from '../components/IssueCommentsPanel';
 import { sendIssueViaWhatsApp, saveWhatsAppConfig } from '../utils/whatsappConnect';
 
 // Fix for default marker icons in Leaflet
@@ -1041,13 +1042,18 @@ function CitizenDashboard() {
                                 onClick={() => {
                                   setRatings(rateIssueResolution(issue.tokenId, star));
                                   setNotification(`⭐ Rated ${issue.tokenId}: ${star}/5 stars!`);
+                                  if (issue._id && token && !String(issue._id).startsWith('local_') && !String(issue._id).startsWith('bench_')) {
+                                    axios.post(`${API_URL}/issues/${issue._id}/rate`, { score: star }, {
+                                      headers: { Authorization: `Bearer ${token}` }
+                                    }).catch(() => {});
+                                  }
                                 }}
                                 style={{
                                   padding: '2px 7px',
                                   borderRadius: '5px',
                                   border: '1px solid #cbd5e1',
-                                  background: (ratings[issue.tokenId]?.stars || 0) >= star ? '#f59e0b' : '#fff',
-                                  color: (ratings[issue.tokenId]?.stars || 0) >= star ? '#fff' : '#475569',
+                                  background: (ratings[issue.tokenId]?.stars || issue.citizenRating?.score || 0) >= star ? '#f59e0b' : '#fff',
+                                  color: (ratings[issue.tokenId]?.stars || issue.citizenRating?.score || 0) >= star ? '#fff' : '#475569',
                                   cursor: 'pointer',
                                   fontWeight: 700,
                                 }}
@@ -1057,6 +1063,51 @@ function CitizenDashboard() {
                             ))}
                           </div>
                         </div>
+
+                        {issue._id && !String(issue._id).startsWith('local_') && !String(issue._id).startsWith('bench_') && ['resolved', 'rejected'].includes(issue.status) && (
+                          <div style={{ marginTop: '10px' }}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const reason = window.prompt('Why are you reopening / escalating this issue?');
+                                if (!reason || !reason.trim()) return;
+                                axios.post(
+                                  `${API_URL}/issues/${issue._id}/reopen`,
+                                  { reason: reason.trim() },
+                                  { headers: { Authorization: `Bearer ${token}` } }
+                                ).then((resp) => {
+                                  if (resp.data?.success) {
+                                    setNotification(`🔁 Reopened ${issue.tokenId || ''} and escalated to High priority.`);
+                                    fetchUserIssues();
+                                  }
+                                }).catch((err) => {
+                                  setNotification(err?.response?.data?.message || 'Could not reopen issue.');
+                                });
+                              }}
+                              style={{
+                                padding: '6px 12px',
+                                borderRadius: '6px',
+                                border: '1px solid #f59e0b',
+                                background: '#fffbeb',
+                                color: '#b45309',
+                                fontWeight: 700,
+                                fontSize: '12px',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              🔁 Reopen / Escalate Issue
+                            </button>
+                          </div>
+                        )}
+
+                        {issue._id && !String(issue._id).startsWith('local_') && !String(issue._id).startsWith('bench_') && (
+                          <IssueCommentsPanel
+                            issueId={issue._id}
+                            token={token}
+                            role="citizen"
+                            initialComments={issue.commentThread || []}
+                          />
+                        )}
 
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '12px' }}>
                           <button

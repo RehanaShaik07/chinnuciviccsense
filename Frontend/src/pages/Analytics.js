@@ -22,6 +22,7 @@ import 'leaflet/dist/leaflet.css';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import { API_URL } from '../config';
+import PredictiveAnalyticsPanel from '../components/PredictiveAnalyticsPanel';
 import {
   CATEGORY_LIST,
   getCategoryMeta,
@@ -1167,6 +1168,8 @@ const Analytics = ({ embedded = false, issuesOverride = null }) => {
           </table>
         </div>
       </section>
+
+      <PredictiveAnalyticsPanel issues={filteredIssues} token={activeToken} />
     </div>
   );
 };

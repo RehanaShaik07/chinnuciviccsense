@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
-const JWT_SECRET = process.env.JWT_SECRET || process.env.jwt_secret;
 
 exports.protect = (req, res, next) => {
+  const JWT_SECRET = process.env.JWT_SECRET || process.env.jwt_secret;
   let token;
 
   if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {

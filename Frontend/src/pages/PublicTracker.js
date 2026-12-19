@@ -1,8 +1,10 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import axios from 'axios';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { QRCodeCanvas } from 'qrcode.react';
 import LanguageSelector from '../components/LanguageSelector';
+import { API_URL } from '../config';
 import {
   getCategoryMeta,
   mergeWithLocalIssues,
@@ -26,14 +28,48 @@ function PublicTracker({ mode = 'track' }) {
   const [tokenQuery, setTokenQuery] = useState(initialToken || allIssues[0]?.tokenId || '');
   const [ratings, setRatings] = useState(getIssueRatings);
   const [toast, setToast] = useState('');
+  const [liveMatched, setLiveMatched] = useState(null);
+  const [liveLookupLoading, setLiveLookupLoading] = useState(false);
+  const [liveTransparency, setLiveTransparency] = useState(null);
+
+  useEffect(() => {
+    axios.get(`${API_URL}/issues/transparency-stats`, { timeout: 5000 })
+      .then((res) => {
+        if (res.data?.success) setLiveTransparency(res.data.data);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleLiveLookup = async () => {
+    const q = tokenQuery.trim();
+    if (!q) return;
+    setLiveLookupLoading(true);
+    try {
+      const res = await axios.get(`${API_URL}/issues/track/${encodeURIComponent(q)}`, { timeout: 5000 });
+      if (res.data?.success && res.data.data) {
+        setLiveMatched(res.data.data);
+        setToast(`✅ Live record loaded for ${res.data.data.tokenId}`);
+        setTimeout(() => setToast(''), 3000);
+      } else {
+        setLiveMatched(null);
+      }
+    } catch {
+      setLiveMatched(null);
+      setToast('Checked local records (live DB token not found).');
+      setTimeout(() => setToast(''), 3000);
+    } finally {
+      setLiveLookupLoading(false);
+    }
+  };
 
   const matched = useMemo(() => {
     const q = tokenQuery.trim().toLowerCase();
+    if (liveMatched && (liveMatched.tokenId || '').toLowerCase() === q) return liveMatched;
     if (!q) return null;
     return allIssues.find(
       (i) => (i.tokenId || '').toLowerCase() === q || (i._id || '').toLowerCase() === q
     );
-  }, [allIssues, tokenQuery]);
+  }, [allIssues, tokenQuery, liveMatched]);
 
   const wards = useMemo(() => {
     const map = {};
@@ -80,8 +116,25 @@ function PublicTracker({ mode = 'track' }) {
                 style={{ flex: 1, minWidth: 240 }}
                 value={tokenQuery}
                 onChange={(e) => setTokenQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') handleLiveLookup(); }}
                 placeholder="e.g. CS-GRB-2612-1042"
               />
+              <button
+                className="cs2-btn cs2-btn-primary"
+                onClick={handleLiveLookup}
+                disabled={liveLookupLoading || !tokenQuery.trim()}
+              >
+                {liveLookupLoading ? 'Searching…' : '🔎 Search Live DB'}
+              </button>
+              {liveTransparency && (
+                <div style={{ width: '100%', display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 12, color: '#cbd5e1', marginTop: 2 }}>
+                  <span>🏛️ Live City Totals: <strong>{liveTransparency.total}</strong></span>
+                  <span>✅ Resolved: <strong>{liveTransparency.resolved}</strong> ({liveTransparency.resolutionRate}%)</span>
+                  {liveTransparency.avgCitizenRating && (
+                    <span>⭐ Avg Rating: <strong>{liveTransparency.avgCitizenRating}/5</strong></span>
+                  )}
+                </div>
+              )}
               {matched && (
                 <>
                   <button className="cs2-btn cs2-btn-gold" onClick={() => downloadIssueReceiptPDF(matched)}>
